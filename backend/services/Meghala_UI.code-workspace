@@ -1,0 +1,17 @@
+{
+	"folders": [
+		{
+			"path": "../../../Meghala_UI"
+		},
+		{
+			"path": "../../../HPAI_NEW/backend"
+		},
+		{
+			"path": "../../../HPAI_NEW/frontend"
+		},
+		{
+			"path": "../../../HPAI_NEW/scripts"
+		}
+	],
+	"settings": {}
+}

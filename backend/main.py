@@ -17,6 +17,7 @@ from backend.database import (
     neon_session_context, dispose_all, get_last_neon_error,
 )
 from backend.services.cache import check_health as cache_ok
+from backend.services.ai_service import aclose_client
 from backend.services.gemini_service import check_health as gemini_ok
 from backend.services.rag_service import setup, is_ingested, ingest
 from scripts.ingest_web_sources import ingest_web_sources
@@ -93,18 +94,25 @@ async def lifespan(app: FastAPI):
                     else:
                         logger.info("✅ DSSS Knowledge Base already loaded")
 
-                    # ── Ingest web sources (static gov pages, runs once) ──
-                    try:
-                        wc = await ingest_web_sources(db)
-                        if wc:
-                            logger.info(f"✅ Ingested {wc} web sources into RAG")
-                        else:
-                            logger.info("✅ Web sources already loaded")
-                    except Exception as we:
-                        logger.warning(f"⚠️  Web source ingestion failed (non-fatal): {we}")
-
                 except Exception as e:
                     logger.error(f"RAG setup error (non-fatal): {e}")
+
+    # ── Ingest web sources in background (won't block server startup) ──
+    if neon_ok:
+        import asyncio
+
+        async def _ingest_web_bg():
+            try:
+                async with neon_session_context() as wdb:
+                    wc = await ingest_web_sources(wdb)
+                    if wc:
+                        logger.info(f"✅ Ingested {wc} web sources into RAG")
+                    else:
+                        logger.info("✅ Web sources already loaded")
+            except Exception as we:
+                logger.warning(f"⚠️  Web source ingestion failed (non-fatal): {we}")
+
+        asyncio.create_task(_ingest_web_bg())
     else:
         logger.warning("⚠️  NEON_DATABASE_URL not set — RAG will be unavailable")
 
@@ -137,6 +145,7 @@ async def lifespan(app: FastAPI):
     logger.info("=" * 60)
 
     yield
+    await aclose_client()
     await dispose_all()
     logger.info("Neural AI Governance shut down")
 
@@ -195,6 +204,17 @@ async def health():
 
 @app.get("/")
 async def root():
+    """Landing page — the login screen (frontend-only demo gate)."""
+    login = os.path.join(_FE, "login.html")
+    if os.path.exists(login):
+        return FileResponse(login)
+    idx = os.path.join(_FE, "index.html")
+    return FileResponse(idx) if os.path.exists(idx) else {"app": settings.APP_NAME}
+
+
+@app.get("/app")
+async def app_page():
+    """Main dashboard + chat console (entered after login)."""
     idx = os.path.join(_FE, "index.html")
     return FileResponse(idx) if os.path.exists(idx) else {"app": settings.APP_NAME}
 
@@ -209,7 +229,7 @@ if __name__ == "__main__":
     import uvicorn
     uvicorn.run(
         "backend.main:app",
-        host="0.0.0.0", port=8000,
+        host=settings.HOST, port=settings.PORT,
         reload=settings.ENVIRONMENT == "development",
         log_level=settings.LOG_LEVEL.lower(),
     )

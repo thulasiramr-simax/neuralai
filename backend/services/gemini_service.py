@@ -25,6 +25,8 @@ from backend.services.prompt_assembler import (
     build_question_resolver_prompt,
     build_intent_prompt,
     build_sql_prompt,
+    build_sql_static_prefix,
+    build_sql_dynamic,
     build_nl_answer_prompt,
     build_rag_answer_prompt,
     build_reason_prompt,
@@ -116,10 +118,11 @@ async def answer_from_context(
 #
 # This is the core NL-to-SQL engine. It:
 #   1. Takes a natural language question + conversation context
-#   2. Sends it to Gemini with full schema + COUNTS_GUARD + few-shot examples
+#   2. Sends it to Gemini with full schema + SQL construction rules + few-shot examples
 #   3. Returns clean, validated PostgreSQL SQL
 #   4. Temperature 0.05 for near-deterministic output
-#   5. COUNTS_GUARD prevents hallucinated numbers
+#   5. COUNTS_GUARD enforces query STRUCTURE only — it contains no counts/amounts,
+#      so every number in an answer is computed from live data, never assumed
 #   6. Few-shot examples cover 60+ query patterns including:
 #      - Last 3 years payout comparison
 #      - YoY payment trends
@@ -134,8 +137,12 @@ async def generate_sql(question: str, context: list[ConversationTurn] = None) ->
     Returns:
         (sql, confidence) — confidence is 0.0 for CANNOT_ANSWER, 0.9 otherwise
     """
-    prompt = build_sql_prompt(question, context)
-    raw = await ai_call(prompt, temperature=0.05, max_tokens=512)
+    # The static prefix (schema + few-shots + rules, ~28 KB) is cached
+    # server-side via Gemini context caching, so only the small dynamic
+    # tail (follow-up context + question) is sent on each request.
+    prefix  = build_sql_static_prefix()
+    dynamic = build_sql_dynamic(question, context)
+    raw = await ai_call(dynamic, temperature=0.05, max_tokens=512, cache_prefix=prefix)
     sql = _clean_sql(raw)
     conf = 0.0 if "CANNOT_ANSWER" in sql else 0.9
     logger.info("Generated SQL: %s", sql[:150])

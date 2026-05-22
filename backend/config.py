@@ -19,6 +19,8 @@ class Settings(BaseSettings):
 
     # ── App ────────────────────────────────────────────────────
     SECRET_KEY:   str = ""
+    HOST:         str = "0.0.0.0"
+    PORT:         int = 8000          # override via PORT in .env or env var
     CORS_ORIGINS: str = "http://localhost:8000,http://localhost:3000"
 
     REDIS_URL:         str = "redis://localhost:6379"

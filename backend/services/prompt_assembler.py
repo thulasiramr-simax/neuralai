@@ -19,65 +19,33 @@ LANGS = {
     "kn": "Kannada", "mr": "Marathi", "kok": "Konkani",
 }
 
-# ── Anti-hallucination counts guard ───────────────────────────────────────────
-# These are the REAL expected counts in the database after seeding.
-# They are injected into every SQL-generation prompt so the model never
-# generates "LIMIT 7000" or "WHERE category_id IN (...)" that produces
-# 4k rows when the correct answer is 174k.
-#
-# IMPORTANT: Update these after running seed_dssy.py if your actual data differs.
+# ── SQL construction rules (anti-hallucination) ───────────────────────────────
+# These rules shape the STRUCTURE of generated SQL. They deliberately contain
+# NO expected counts or amounts — every number in an answer must be computed by
+# the query against live data, never assumed from this prompt.
 
 COUNTS_GUARD = """
-IMPORTANT — EXPECTED DATABASE COUNTS (do NOT generate SQL that would return totals
-wildly different from these without a clear filter reason):
-  Total beneficiaries (all statuses)   : ~300,000
-  Active beneficiaries                 : ~282,000
-  Inactive beneficiaries               : ~12,600
-  Deceased beneficiaries               :  ~6,000
-  Category counts (Active only):
-    Senior Citizen (SC)                : ~163,560  ← largest category by far
-    Widow (WD)                         :  ~70,500
-    Single Woman (SW)                  :  ~16,920
-    Disabled 40% (DIS-40)              :  ~11,844
-    Disabled 80% (DIS-80)              :   ~6,486
-    Disabled 90% (DIS-90)              :   ~4,230  ← smallest (NOT ~7,000 or ~4,000)
-    HIV/AIDS (HIV)                     :   ~8,460
-  District split: North Goa ~47%, South Goa ~53%
-  Payment batches                      :      72 (one per month, FY 2020-21 → 2025-26)
-  Monthly payout (state total)         : ~Rs 65–75 crore per month
-  Payment summary table has data for   : 6 years (FY 2020-21 through 2025-26)
-
-OFFICIAL STATE OUTLAY — MARCH 2026 (authoritative government figure):
-  Total disbursed (March 2026)         : ₹45.26 Crore
-  Beneficiaries covered (March 2026)   : 2.24 Lakh+ (2,24,000+)
-  Schemes covered                      : DSSS (Dayanand Social Security Scheme) & Griha Aadhar
-  Talukas covered                      : 12 (all talukas across Goa)
-  Source                               : Directorate of Social Welfare, Government of Goa
-  → When asked "total amount disbursed", "total outlay", "how much was disbursed", or
-    "total amount for this scheme", answer with: ₹45.26 Crore disbursed to over 2.24 lakh
-    beneficiaries under DSSS and Griha Aadhar (March 2026).
-  Life certificates                    : ~130,000 rows (years 2022-2025)
-
-ANTI-HALLUCINATION RULES:
+SQL CONSTRUCTION RULES (anti-hallucination — these shape the query; they do NOT supply answer values):
   1. NEVER add a LIMIT clause to a COUNT(*) query — COUNT returns one row, not thousands.
-  2. NEVER confuse "Disabled 90%" (DIS-90) with "Disabled 40%" (DIS-40) — they are different category_codes (DIS-40, DIS-80, DIS-90).
-  3. When asked "which category is lowest", run ORDER BY count ASC — the first row is the answer.
-     The answer is Disabled 90%+ (~4,230), NOT Senior Citizen.
-  4. "Last 3 years payments" or "compare payments" → query payment_summary table (NOT payments table).
-     ALWAYS include: total_beneficiaries, paid_count, pending_count, failed_count, total_paid, success_rate_pct
+  2. NEVER confuse the disability categories — DIS-40='Disabled 40%', DIS-80='Disabled 80%',
+     DIS-90='Disabled 90%' are three different category_codes. Match the exact one the user asked for.
+  3. "which category is lowest/highest" → GROUP BY the category, then ORDER BY count ASC/DESC LIMIT 1.
+     Let the query decide the winner — never assume which category is largest or smallest.
+  4. "Last 3 years payments", "compare payments", "payout comparison" → query the payment_summary
+     table (NOT the payments table). Include total_beneficiaries, paid_count, pending_count,
+     failed_count, total_net_amount and a computed success_rate_pct. Never hardcode totals.
      Use: SELECT ps.payment_year AS year, SUM(ps.total_beneficiaries) AS total_beneficiaries, SUM(ps.paid_count) AS paid_count, SUM(ps.pending_count) AS pending_count, SUM(ps.failed_count) AS failed_count, SUM(ps.total_net_amount) AS total_paid, ROUND(SUM(ps.paid_count)*100.0/NULLIF(SUM(ps.total_beneficiaries),0),2) AS success_rate_pct FROM payment_summary ps WHERE ps.payment_year >= EXTRACT(YEAR FROM CURRENT_DATE)::INT - 2 GROUP BY ps.payment_year ORDER BY ps.payment_year
-     NEVER make up totals or hardcode amounts.
-  5. Payment year filter: use the year column on payment_summary directly (it is pre-computed).
-     Do NOT use EXTRACT(YEAR FROM payment_date) when year/payment_year column exists.
-  6. Status values in beneficiaries table are: 'Active', 'Inactive', 'Deceased'  (Title Case).
-     Payment status values are: 'Paid', 'Pending', 'Failed'  (Title Case).
-  7. For "compare last 3 years payout" ALWAYS use payment_summary table, not payments table.
-     The payments table only has last 6 months of individual records. payment_summary has 6 years of aggregated data.
-  8. For YoY (year-over-year) comparisons, use payment_summary grouped by year.
-  9. For batch-level analysis (which month had most failures), use payment_batches table.
-  10. NEVER return made-up amounts like "Rs 50 crore" or "Rs 100 crore" — let the SQL return actual data.
-  11. For fiscal year labels use fiscal_year_label column from payment_batches (e.g. '2024-25').
-  12. Life certificate data spans 2022-2025 only. Do not query outside this range.
+  5. Payment year filter: use the payment_year column on payment_summary directly (it is pre-computed).
+     Do NOT use EXTRACT(YEAR FROM payment_date) when payment_year exists.
+  6. Status values are Title Case exactly — beneficiaries: 'Active','Inactive','Deceased';
+     payments: 'Paid','Pending','Failed'.
+  7. YoY (year-over-year) comparisons → payment_summary grouped by payment_year.
+  8. Batch-level analysis (which month had most failures, monthly disbursed total) → payment_batches table.
+  9. The payments table holds only recent individual records; for historical/yearly data always use
+     payment_summary. For monthly ECS batch totals use payment_batches.
+  10. For fiscal year labels use the fiscal_year_label column (e.g. '2024-25').
+  11. NEVER invent or hardcode a count or amount in SQL. If a question asks for a total, write SQL
+      that computes it with COUNT/SUM — do not assume the value.
 """
 
 # ── Neon PostgreSQL Schema ─────────────────────────────────────────────────────
@@ -391,8 +359,7 @@ SQL: SELECT COUNT(*) AS count FROM beneficiaries WHERE age > 80 AND status='Acti
 
 -- PATTERN: Payout/amount calculations
 Q: total amount disbursed for this scheme
-SQL: SELECT pb.payment_month, pb.payment_year, pb.total_amount AS total_disbursed, pb.paid_count AS beneficiaries_paid, pb.total_beneficiaries FROM payment_batches pb WHERE pb.payment_month = 3 AND pb.payment_year = 2026 AND pb.batch_status = 'Completed' LIMIT 1;
--- NOTE: If the above returns no data, report the official government figure: ₹45.26 Crore disbursed to 2.24 lakh+ beneficiaries under DSSS and Griha Aadhar for March 2026.
+SQL: SELECT SUM(pb.total_amount) AS total_disbursed, SUM(pb.paid_count) AS total_beneficiaries_paid FROM payment_batches pb WHERE pb.batch_status = 'Completed';
 
 Q: total outlay march 2026
 SQL: SELECT pb.payment_month, pb.payment_year, pb.total_amount AS total_disbursed, pb.paid_count AS beneficiaries_paid FROM payment_batches pb WHERE pb.payment_month = 3 AND pb.payment_year = 2026 AND pb.batch_status = 'Completed' LIMIT 1;
@@ -1002,30 +969,8 @@ ANSWER:"""
 
 # ── SQL Generation ────────────────────────────────────────────────────────────
 
-def build_sql_prompt(question: str, context: list[ConversationTurn] = None) -> str:
-    """Generate PostgreSQL SQL. Prior SQL context is passed as a follow-up hint."""
-    prior_hint = ""
-    if context:
-        # Surface recent analytical turns as continuity context
-        analytical = [t for t in context if t.intent in ("SQL", "RAG")]
-        if analytical:
-            lines = ["FOLLOW-UP CONTEXT (recent conversation — use to understand what the user is looking at):"]
-            for t in analytical[-3:]:  # last 3 turns max
-                lines.append(f"  User asked: \"{t.resolved_question}\"")
-                lines.append(f"  Answer: {t.answer[:200]}")
-                if t.sql_data:
-                    lines.append(f"  Data returned: {json.dumps(t.sql_data[:10], default=str)}")
-            lines.append("The current question may be a follow-up. Apply any implied filters, categories, or scope from above.\n")
-            prior_hint = "\n".join(lines) + "\n"
-
-    return f"""{SCHEMA}
-
-{COUNTS_GUARD}
-
-EXAMPLES:
-{SHOTS}
-
-{prior_hint}RULES:
+# ── SQL prompt RULES (static — part of the cacheable prefix) ──────────────────
+_SQL_RULES = """RULES:
 - Output ONLY a valid PostgreSQL SQL SELECT or WITH statement
 - Use standard PostgreSQL SQL syntax (NOT BigQuery syntax)
 - Use plain table names without backticks or project prefix
@@ -1053,15 +998,50 @@ EXAMPLES:
     WHERE ps.payment_year >= EXTRACT(YEAR FROM CURRENT_DATE)::INT - 2
     GROUP BY ps.payment_year ORDER BY ps.payment_year;
 - "Year-over-year payments" → same pattern with payment_summary GROUP BY payment_year
-- The payments table has only ~35k records (last 6 months). For historical/yearly data use payment_summary (1,680 rows, 6 years)
+- The payments table holds only recent individual records (last few months). For historical/yearly data use payment_summary, which is pre-aggregated across all fiscal years
 - For batch-level data (monthly ECS batches) use payment_batches table
 - "Year-wise enrollment breakup" or "enrollment by year" → use scheme_enrollments table grouped by enrollment_year (NOT beneficiaries.registration_date). Include all years with no LIMIT.
 - NEVER add LIMIT to a COUNT(*)-only query (it returns exactly 1 row)
 - NEVER confuse category codes: DIS-90='Disabled 90%', DIS-80='Disabled 80%', DIS-40='Disabled 40%'
-- If the question cannot be answered from the schema, output exactly: CANNOT_ANSWER
+- If the question cannot be answered from the schema, output exactly: CANNOT_ANSWER"""
 
-Question: {question}
-SQL:"""
+
+def build_sql_static_prefix() -> str:
+    """
+    The large, byte-for-byte identical portion of the SQL prompt
+    (schema + counts guard + few-shot examples + rules).
+
+    This is the same on every request, so it is cached server-side via
+    Gemini context caching (see ai_service.ai_call's cache_prefix param).
+    Keeping it a pure prefix — no per-request data — is what makes the
+    cache reusable.
+    """
+    return f"{SCHEMA}\n\n{COUNTS_GUARD}\n\nEXAMPLES:\n{SHOTS}\n\n{_SQL_RULES}"
+
+
+def build_sql_dynamic(question: str, context: list[ConversationTurn] = None) -> str:
+    """The per-request tail of the SQL prompt: follow-up context + question."""
+    prior_hint = ""
+    if context:
+        # Surface recent analytical turns as continuity context
+        analytical = [t for t in context if t.intent in ("SQL", "RAG")]
+        if analytical:
+            lines = ["FOLLOW-UP CONTEXT (recent conversation — use to understand what the user is looking at):"]
+            for t in analytical[-3:]:  # last 3 turns max
+                lines.append(f"  User asked: \"{t.resolved_question}\"")
+                lines.append(f"  Answer: {t.answer[:200]}")
+                if t.sql_data:
+                    lines.append(f"  Data returned: {json.dumps(t.sql_data[:10], default=str)}")
+            lines.append("The current question may be a follow-up. Apply any implied filters, categories, or scope from above.\n")
+            prior_hint = "\n".join(lines) + "\n"
+
+    return f"{prior_hint}Question: {question}\nSQL:"
+
+
+def build_sql_prompt(question: str, context: list[ConversationTurn] = None) -> str:
+    """Full SQL prompt (static prefix + dynamic tail). Used as the fallback
+    when Gemini context caching is unavailable."""
+    return f"{build_sql_static_prefix()}\n\n{build_sql_dynamic(question, context)}"
 
 
 # ── Natural Language Answer ───────────────────────────────────────────────────
@@ -1080,8 +1060,7 @@ def build_nl_answer_prompt(
     ctx        = _fmt_context(context or [], mode="compact", max_turns=3)
 
     return f"""You are a DSSS analytics assistant for the Department of Social Welfare, Government of Goa.
-{ctx}{COUNTS_GUARD}
-The user asked: "{question}"
+{ctx}The user asked: "{question}"
 Query context: {sql[:200]}
 Database returned {row_count} rows: {json.dumps(results[:50], default=str)}
 
@@ -1122,20 +1101,12 @@ FORMATTING RULES:
   grown steadily since 2021, with 2024 recording the highest annual intake." or "Senior Citizens
   consistently account for the largest share across all years.").
 
-DISBURSEMENT / TOTAL OUTLAY FORMAT RULE:
-- When answering questions about total amount disbursed, total outlay, or total amount for the scheme,
-  ALWAYS format the response exactly like this example:
-
-  Total amount disbursed under DSSS (Dayanand Social Security Scheme):
-
-  ₹45.26 Crore
-
-  This represents the total state outlay credited directly to the accounts of over 2.24 lakh
-  beneficiaries enrolled under the Dayanand Social Security Scheme (DSSS) and Griha Aadhar
-  as of March 2026, across 12 talukas in Goa.
-
-- The amount must be ₹45.26 Crore (the official March 2026 government figure).
-- Never replace this with a computed monthly payout or a raw database sum like "₹ 12,84,37,500".
+DISBURSEMENT / TOTAL OUTLAY RULE:
+- For questions about total amount disbursed, total outlay, or scheme spending, report ONLY the
+  figure(s) returned by the query above. Format amounts in Rupees with Indian comma notation, and
+  convert to Crore/Lakh only when that exact value is derivable from the returned number.
+- Do NOT substitute an external, official, or remembered figure. If the query returned no amount,
+  say the figure is not available rather than quoting a number from elsewhere.
 {lang_instr}
 
 Answer:"""

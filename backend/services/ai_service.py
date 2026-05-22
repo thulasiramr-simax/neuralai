@@ -54,7 +54,7 @@ from backend.config import settings
 log = logging.getLogger(__name__)
 
 # ─────────────────────────────────────────────────────────────────────────────
-# CONSTANTS
+# CONSTANTS and model config
 # ─────────────────────────────────────────────────────────────────────────────
 
 _BASE        = "https://generativelanguage.googleapis.com/v1beta"
@@ -173,16 +173,140 @@ def _prompt_key(prompt: str, temperature: float, max_tokens: int) -> str:
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# SHARED HTTP CLIENT  (connection reuse — avoids a fresh TLS handshake per call)
+# ─────────────────────────────────────────────────────────────────────────────
+
+_http_client: Optional[httpx.AsyncClient] = None
+_http_client_lock = asyncio.Lock()
+
+
+async def _get_client() -> httpx.AsyncClient:
+    """Return a process-wide httpx client so the TCP+TLS connection to the
+    Gemini API is kept alive and reused across calls (no per-call handshake)."""
+    global _http_client
+    if _http_client is None or _http_client.is_closed:
+        async with _http_client_lock:
+            if _http_client is None or _http_client.is_closed:
+                _http_client = httpx.AsyncClient(
+                    timeout=httpx.Timeout(60.0, connect=10.0),
+                    limits=httpx.Limits(
+                        max_keepalive_connections=20,
+                        max_connections=40,
+                        keepalive_expiry=120.0,
+                    ),
+                )
+    return _http_client
+
+
+async def aclose_client() -> None:
+    """Close the shared client. Call on application shutdown."""
+    global _http_client
+    if _http_client is not None and not _http_client.is_closed:
+        await _http_client.aclose()
+    _http_client = None
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# CONTEXT CACHING  (Gemini cachedContents — caches the large static prompt
+# prefix server-side so it is not re-sent / re-processed on every call)
+# ─────────────────────────────────────────────────────────────────────────────
+
+_CACHE_TTL_SECONDS    = 1800   # how long Gemini keeps the cached prefix
+_CACHE_REFRESH_MARGIN = 300    # recreate this many seconds before expiry
+_CACHE_FAIL_COOLDOWN  = 600    # after a failure, don't retry creating for this long
+
+
+@dataclass
+class _ContentCache:
+    name:       str
+    expires_at: float          # time.monotonic() value
+
+
+_content_caches:   dict[str, _ContentCache] = {}
+_cache_fail_until: dict[str, float]         = {}
+_cache_lock = asyncio.Lock()
+
+
+def _static_key(text: str) -> str:
+    return hashlib.md5(text.encode(), usedforsecurity=False).hexdigest()
+
+
+async def _ensure_content_cache(static_text: str) -> Optional[str]:
+    """
+    Return a Gemini `cachedContents` resource name for `static_text`,
+    creating it if missing or near expiry.
+
+    Returns None on ANY failure — the caller must then fall back to sending
+    the full prompt. Caching is a pure optimization; it never blocks a query.
+    """
+    key = _static_key(static_text)
+    now = time.monotonic()
+
+    entry = _content_caches.get(key)
+    if entry and entry.expires_at - _CACHE_REFRESH_MARGIN > now:
+        return entry.name
+
+    # A recent creation attempt failed — back off instead of hammering the API.
+    if _cache_fail_until.get(key, 0.0) > now:
+        return None
+
+    async with _cache_lock:
+        # Re-check: another coroutine may have created it while we waited.
+        entry = _content_caches.get(key)
+        if entry and entry.expires_at - _CACHE_REFRESH_MARGIN > time.monotonic():
+            return entry.name
+        if _cache_fail_until.get(key, 0.0) > time.monotonic():
+            return None
+        try:
+            url = f"{_BASE}/cachedContents?key={settings.GEMINI_API_KEY}"
+            payload = {
+                "model":             f"models/{_CHAT_MODEL}",
+                "systemInstruction": {"parts": [{"text": static_text}]},
+                "ttl":               f"{_CACHE_TTL_SECONDS}s",
+            }
+            client = await _get_client()
+            resp = await client.post(url, json=payload, timeout=30.0)
+            resp.raise_for_status()
+            name = resp.json()["name"]
+            _content_caches[key] = _ContentCache(
+                name=name,
+                expires_at=time.monotonic() + _CACHE_TTL_SECONDS,
+            )
+            _cache_fail_until.pop(key, None)
+            log.info(
+                "[ai_service] Context cache created: %s (%d chars cached for %ds)",
+                name, len(static_text), _CACHE_TTL_SECONDS,
+            )
+            return name
+        except Exception as e:
+            _cache_fail_until[key] = time.monotonic() + _CACHE_FAIL_COOLDOWN
+            log.warning(
+                "[ai_service] Context caching unavailable (%s) — "
+                "using full prompts for ~%ds", e, _CACHE_FAIL_COOLDOWN,
+            )
+            return None
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 # CORE CALL
 # ─────────────────────────────────────────────────────────────────────────────
 
 async def ai_call(
-    prompt:     str,
+    prompt:      str,
     temperature: float = 0.0,
     max_tokens:  int   = 1024,
+    cache_prefix: Optional[str] = None,
 ) -> str:
     """
     Send a prompt to Gemini and return the text response.
+
+    Args:
+      prompt:       the per-request prompt text.
+      cache_prefix: optional large static text identical across requests
+                    (e.g. schema + few-shots). When given, it is cached
+                    server-side via Gemini context caching so it is not
+                    re-sent each call. Falls back transparently to a full
+                    prompt if caching is unavailable.
 
     Guarantees:
       • Prompt size check (raises AIPromptTooLarge if over limit)
@@ -191,10 +315,11 @@ async def ai_call(
       • Retry with exponential back-off on transient errors
       • Structured log line for every call (latency, tokens, status)
     """
-    # ── Guard: prompt size ──
-    if len(prompt) > _MAX_PROMPT_CHARS:
+    # ── Guard: prompt size (prefix + dynamic) ──
+    total_len = len(prompt) + (len(cache_prefix) if cache_prefix else 0)
+    if total_len > _MAX_PROMPT_CHARS:
         raise AIPromptTooLarge(
-            f"Prompt is {len(prompt):,} chars; limit is {_MAX_PROMPT_CHARS:,}. "
+            f"Prompt is {total_len:,} chars; limit is {_MAX_PROMPT_CHARS:,}. "
             "Trim context or reduce SHOTS."
         )
 
@@ -205,8 +330,8 @@ async def ai_call(
             f"Circuit breaker reopens in ~{_CB_RECOVERY_SECONDS}s."
         )
 
-    # ── In-flight deduplication ──
-    key = _prompt_key(prompt, temperature, max_tokens)
+    # ── In-flight deduplication (key includes the static prefix) ──
+    key = _prompt_key((cache_prefix or "") + prompt, temperature, max_tokens)
     async with _inflight_lock:
         # Clean stale entries
         stale = [k for k, v in _inflight.items()
@@ -235,7 +360,29 @@ async def ai_call(
     exc:    Optional[Exception] = None
 
     try:
-        result = await _call_with_retry(prompt, temperature, max_tokens)
+        if cache_prefix:
+            cache_name = await _ensure_content_cache(cache_prefix)
+            if cache_name:
+                try:
+                    result = await _call_with_retry(
+                        prompt, temperature, max_tokens, cached_content=cache_name
+                    )
+                except Exception as ce:
+                    # The cache may have been evicted server-side — drop our
+                    # stale handle and retry once with the full prompt.
+                    log.warning(
+                        "[ai_service] Cached call failed (%s) — retrying without cache", ce
+                    )
+                    _content_caches.pop(_static_key(cache_prefix), None)
+                    result = await _call_with_retry(
+                        f"{cache_prefix}\n\n{prompt}", temperature, max_tokens
+                    )
+            else:
+                result = await _call_with_retry(
+                    f"{cache_prefix}\n\n{prompt}", temperature, max_tokens
+                )
+        else:
+            result = await _call_with_retry(prompt, temperature, max_tokens)
         _cb.record_success()
     except Exception as e:
         _cb.record_failure()
@@ -255,22 +402,25 @@ async def ai_call(
 
 
 async def _call_with_retry(
-    prompt:      str,
-    temperature: float,
-    max_tokens:  int,
+    prompt:        str,
+    temperature:   float,
+    max_tokens:    int,
+    cached_content: Optional[str] = None,
 ) -> str:
     url = f"{_BASE}/models/{_CHAT_MODEL}:generateContent?key={settings.GEMINI_API_KEY}"
     payload = {
         "contents":         [{"parts": [{"text": prompt}]}],
         "generationConfig": {"temperature": temperature, "maxOutputTokens": max_tokens},
     }
+    if cached_content:
+        payload["cachedContent"] = cached_content
 
     last_exc: Optional[Exception] = None
     for attempt in range(1, _MAX_RETRIES + 1):
         t0 = time.monotonic()
         try:
-            async with httpx.AsyncClient(timeout=60.0) as client:
-                resp = await client.post(url, json=payload)
+            client = await _get_client()
+            resp = await client.post(url, json=payload)
 
             latency_ms = int((time.monotonic() - t0) * 1000)
 
@@ -355,8 +505,8 @@ async def embed_text(text: str) -> list[float]:
     for attempt in range(1, _MAX_RETRIES + 1):
         t0 = time.monotonic()
         try:
-            async with httpx.AsyncClient(timeout=30.0) as client:
-                resp = await client.post(url, json=payload)
+            client = await _get_client()
+            resp = await client.post(url, json=payload, timeout=30.0)
             latency_ms = int((time.monotonic() - t0) * 1000)
 
             if resp.status_code in _RETRY_STATUS_CODES:
@@ -459,8 +609,8 @@ async def web_grounded_search(query: str, max_tokens: int = 1024) -> dict:
     for attempt in range(1, _MAX_RETRIES + 1):
         t0 = time.monotonic()
         try:
-            async with httpx.AsyncClient(timeout=60.0) as client:
-                resp = await client.post(url, json=payload)
+            client = await _get_client()
+            resp = await client.post(url, json=payload)
 
             latency_ms = int((time.monotonic() - t0) * 1000)
 

@@ -499,7 +499,8 @@ Year 2004-05: 56,376 total beneficiaries
 Year 2005-06: 72,450 total beneficiaries
 Year 2006-07: 89,043 total beneficiaries
 Year 2007-08: 97,282 total beneficiaries
-Current (2021 onwards): approximately 1,40,000 (1.4 lakh) beneficiaries
+These 2001-2008 figures are historical CAG audit records. For current beneficiary counts, query the
+live database — do not extrapolate or quote a present-day total from this historical block.
 The scheme showed rapid growth from 5,720 in 2001-02 to nearly 1 lakh by 2007-08.""",
 
         """[DIRECT ANSWER: DSSY vs DDSSY Difference]
@@ -595,7 +596,8 @@ DSSY monthly payment process:
 - Payment statuses: Paid (successful), Pending (in process), Failed (bounced/rejected)
 - Failed payments can be due to: closed bank account, incorrect IFSC code, deceased beneficiary not updated, or life certificate not submitted
 - Fiscal year runs April to March (e.g., FY 2024-25 = April 2024 to March 2025)
-- Monthly payout for all active beneficiaries is approximately Rs. 65-75 crore per month""",
+- The monthly payout total is computed from live data — query the payment_batches table for the
+  disbursed amount of any given month rather than quoting a fixed figure""",
 
         """[DIRECT ANSWER: Life Certificate Compliance Process]
 Life Certificate compliance for DSSY beneficiaries:
@@ -609,15 +611,16 @@ Life Certificate compliance for DSSY beneficiaries:
 - Directorate sends reminders in March for upcoming certificates""",
 
         """[DIRECT ANSWER: DSSY Beneficiary Category Details]
-DSSY has 7 beneficiary categories with different monthly amounts:
-1. Senior Citizens (SC): Rs. 2,000/month — largest category (~58% of total, ~163,500 active)
-2. Widows (WD): Rs. 2,500/month — second largest (~25%, ~70,500 active)
-3. Single Women (SW): Rs. 2,000/month — divorced, abandoned, unmarried 50+ (~6%, ~16,900 active)
-4. Disabled Adult (DAC): Rs. 2,000/month — adults with disability certificate (~4%, ~11,800 active)
-5. Disabled Child <90% (DCB90): Rs. 2,500/month — children with <90% disability (~2%, ~6,500 active)
-6. Disabled 90%+ (DC90): Rs. 3,500/month — highest rate, smallest category (~1.5%, ~4,200 active)
-7. HIV/AIDS (HIV): Rs. 2,000/month — HIV/AIDS patients (~3%, ~8,500 active)
-Total active beneficiaries: approximately 282,000""",
+DSSY has 7 beneficiary categories with different monthly assistance amounts:
+1. Senior Citizens (SC): Rs. 2,000/month
+2. Widows (WD): Rs. 2,500/month
+3. Single Women (SW): Rs. 2,000/month — divorced, abandoned, or unmarried women above 50
+4. Disabled Adult (DAC): Rs. 2,000/month — adults with a valid disability certificate
+5. Disabled Child <90% (DCB90): Rs. 2,500/month — children with less than 90% disability
+6. Disabled 90%+ (DC90): Rs. 3,500/month — highest rate category
+7. HIV/AIDS (HIV): Rs. 2,000/month — HIV/AIDS patients
+The monthly amounts above are scheme policy. Live beneficiary counts per category — and which
+category is largest or smallest — must be obtained from a database query, not assumed.""",
 
         """[DIRECT ANSWER: Neural AI Governance Framework]
 Neural AI Governance is an AI-driven governance intelligence framework designed by Bharath Light House Software Solutions Pvt Ltd for government administration.
@@ -637,21 +640,20 @@ The PoC was proposed for DSSY under the Department of Social Welfare, Government
 DSSY payment data is tracked in payment_summary table with year-wise aggregates:
 - Payment data covers 6 fiscal years: FY 2020-21 through FY 2025-26
 - Each year has data broken down by beneficiary category and district
-- Monthly payout (all categories combined) is approximately Rs. 65-75 crore
-- Payment batches (72 total) track monthly ECS disbursements
+- Monthly and yearly payout totals are computed from live data, never a fixed figure
+- Payment batches track monthly ECS disbursements (one batch per month)
 - For last 3 years comparison, the system queries payment_summary grouped by year
 - Year-over-year (YoY) analysis shows payment trends across fiscal years
 - Payment failure rates and compliance metrics are tracked per batch""",
 
-        """[DIRECT ANSWER: Total Amount Disbursed Under DSSY Scheme]
-Total amount disbursed / dispersed under the DSSY (Dayanand Social Security Scheme) and Griha Aadhar:
-- As of March 2026: ₹45.26 Crore (Rs. 45.26 crore) disbursed in a single month
-- Total beneficiaries covered: Over 2.24 lakh (2,24,000+) beneficiaries
-- Schemes: DSSS (Dayanand Social Security Scheme) and Griha Aadhar
-- Coverage: All 12 Talukas across Goa (North Goa and South Goa districts)
-- Mode: Direct Benefit Transfer (DBT) directly to beneficiary bank accounts
-- Annual financial liability: Over Rs. 84 crore per year (base) + Rs. 21 crore additional for widow increase
-When someone asks "total amount disbursed", "total amount dispersed", "how much money was given", or "total outlay" for this scheme, the answer is ₹45.26 Crore to 2.24 lakh+ beneficiaries as of March 2026.""",
+        """[DIRECT ANSWER: How Total Amount Disbursed Is Reported]
+Disbursement totals under DSSS are computed from live payment data, not a fixed figure:
+- Mode: Direct Benefit Transfer (DBT) credited directly to beneficiary bank accounts via ECS
+- Coverage: all talukas across the North Goa and South Goa districts
+- Monthly disbursed totals are recorded per ECS batch in the payment_batches table
+- Year-wise and category-wise disbursed amounts are aggregated in the payment_summary table
+When asked "total amount disbursed", "how much was disbursed", or "total outlay", the figure must
+come from a live query of payment_batches / payment_summary — never a remembered or assumed amount.""",
     ]
 
     chunks.extend(synthetic_chunks)

@@ -1,6 +1,10 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
+<script>
+  /* Auth gate — bounce back to the login page if not signed in. */
+  if (sessionStorage.getItem('dssy_auth') !== '1') { location.replace('/'); }
+</script>
 <meta charset="UTF-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1.0"/>
 <title>Neural AI Governance | Directorate of Social Welfare, Govt. of Goa</title>
@@ -410,9 +414,30 @@ tfoot.tw-foot td.tw-tot{font-family:'DM Serif Display',serif;font-size:14px;colo
         <div class="dot ok" id="sDot"></div>
         <span id="sLbl">Connecting…</span>
       </div>
+      <div class="hdr-date-pill" id="hdrUser" style="cursor:default"></div>
+      <button id="logoutBtn" class="hdr-date-pill" style="cursor:pointer;border:none;font-family:inherit;font-weight:600" title="Sign out">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+        Sign Out
+      </button>
     </div>
   </div>
 </header>
+<script>
+  /* Officer identity + sign-out (demo session) */
+  (function(){
+    var u  = sessionStorage.getItem('dssy_user') || 'Officer';
+    var r  = sessionStorage.getItem('dssy_role') || '';
+    var ue = document.getElementById('hdrUser');
+    if (ue) ue.textContent = r ? (u + ' · ' + r) : u;
+    var lo = document.getElementById('logoutBtn');
+    if (lo) lo.addEventListener('click', function(){
+      sessionStorage.removeItem('dssy_auth');
+      sessionStorage.removeItem('dssy_user');
+      sessionStorage.removeItem('dssy_role');
+      location.replace('/');
+    });
+  })();
+</script>
 
 <nav class="nav">
   <button class="nb on" onclick="go('dash',this)">
@@ -2561,13 +2586,37 @@ async function loadSugsWithFollowups() {
 }
 
 function showFollowupChips(question) {
-  const fups = _followupMap[question];
-  if (!fups || !fups.length) return;
   const container = document.getElementById('followupChips');
   if (!container) return;
-  container.innerHTML = `<div style="font-size:10px;font-weight:700;color:var(--text4);text-transform:uppercase;letter-spacing:.5px;margin-bottom:6px">Follow-up suggestions</div>` +
-    fups.map(f => `<button class="chip" style="font-size:11.5px;margin-bottom:5px" onclick="useSug(${JSON.stringify(f)})">${esc(f)}</button>`).join('');
+  const fups = _followupMap[question];
+  // No follow-ups for this question → make sure any stale box is gone.
+  if (!fups || !fups.length) { hideFollowupChips(); return; }
+
+  container.innerHTML = '';
+  const hd = document.createElement('div');
+  hd.style.cssText = 'font-size:10px;font-weight:700;color:var(--text4);text-transform:uppercase;letter-spacing:.5px;margin-bottom:6px';
+  hd.textContent = 'Follow-up suggestions';
+  container.appendChild(hd);
+
+  fups.forEach(f => {
+    const btn = document.createElement('button');
+    btn.className = 'chip';
+    btn.style.cssText = 'font-size:11.5px;margin-bottom:5px';
+    btn.textContent = f;
+    btn.addEventListener('click', () => {
+      // Selecting a follow-up dismisses the suggestions so they don't
+      // linger and repeat — one pick, then the box closes.
+      hideFollowupChips();
+      useSug(f);
+    });
+    container.appendChild(btn);
+  });
   container.style.display = 'block';
+}
+
+function hideFollowupChips() {
+  const c = document.getElementById('followupChips');
+  if (c) { c.style.display = 'none'; c.innerHTML = ''; }
 }
 
 // ── EXPORT ────────────────────────────────────────────────────────────────────
